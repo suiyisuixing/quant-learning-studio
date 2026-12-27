@@ -79,7 +79,7 @@ F1—F4规范、UI基线、演示放行规则和跨模块contracts由Yu维护。
 
 已关闭且未合并的 [验证 PR #9](https://github.com/suiyisuixing/quant-learning-studio/pull/9) 在检查失败时 BLOCKED，修正后零 reviews 达到 CLEAN。那是之前 bootstrap 的真实 owner PR 测试，不能算 R3 新测试或成员 Fork 测试。R3 新检查证据以 INITIALIZATION_REPORT.md 为准。
 
-实际可信策略为 .github/team-policy.json，包含七个角色、四个开发者、GitHub ID、plan_path、code_paths/document_paths。plan_scope_active 仅表示 verified 开发者可单独修改本人 PLAN；scope_active 表示已批准实施，两者不能混淆。所有产品 scope_active=false，精确 PLAN 审阅完成前不放行实施。非开发成员当前走文件/Issue 由开发者审核代录；可选文档 PR 尚未启用，所有非开发身份 PR 默认失败，包括资料目录里的脚本。
+实际可信策略为 .github/team-policy.json，包含七个角色、四个开发者、GitHub ID、plan_path、code_paths/document_paths。plan_scope_active 仅表示 verified 开发者可单独修改本人 PLAN；scope_active 表示已批准实施，两者不能混淆。2026-12-27，Yu 批准了 Xiangze 的[任务 #4](https://github.com/suiyisuixing/quant-learning-studio/issues/4)（XZ-01 至 XZ-07）。[计划 PR #22](https://github.com/suiyisuixing/quant-learning-studio/pull/22) 对应的 Git blob 为 `6b375e5320753875bc4d562e280c016552ed2714`。仅该计划下的 [18 个实施文件](../.github/team-policy.json)可由该成员通过 Fork PR 修改。同目录新增文件、共享入口和权限策略不在授权内。计划另行提交，计划内容一旦变化，原批准不再适用。非开发成员当前走文件/Issue 由开发者审核代录；可选文档 PR 尚未启用，所有非开发身份 PR 默认失败，包括资料目录里的脚本。
 
 R3 分支策略只有经 Yu 最终合并才成为可信 main 策略；成员不能引用分支或模板自我激活。治理 PR 由 owner 提交，member PR 改名册、workflow、公共契约会失败。批准记录须由 owner 在受保护 main 写入精确 PLAN blob SHA 和批准路径，且不能超出已映射模块。
 
