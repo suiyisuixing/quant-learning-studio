@@ -6,14 +6,14 @@ from typing import Literal
 from contextlib import contextmanager
 from urllib.parse import urlparse
 import httpx
-from fastapi import FastAPI, Request, Response, HTTPException
+from fastapi import Depends, FastAPI, Request, Response, HTTPException
 from fastapi.responses import JSONResponse, FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, ConfigDict, field_validator
 from argon2 import PasswordHasher
 from argon2.exceptions import VerifyMismatchError, VerificationError
 from app.engine import synthetic, normalize_csv, run
-from app.content import LESSONS, GLOSSARY
+from app import cases as case_catalog, content as learning_catalog
 
 ROOT=Path(__file__).resolve().parent.parent
 ph=PasswordHasher(time_cost=2,memory_cost=32768,parallelism=1)
@@ -155,7 +155,7 @@ class Report(Model):
 
 class Answer(Model):
     lesson_id:str
-    answer:int=Field(ge=0,le=2)
+    answer:int=Field(ge=0,strict=True)
 
 class Feedback(Model):
     task:str=Field(min_length=3,max_length=500)
@@ -271,9 +271,10 @@ def logout(request:Request,response:Response):
 @app.get('/api/dashboard')
 def dashboard(request:Request):
     u=user(request);experiments=records(u['id'],'experiment');lessons=records(u['id'],'answer')
-    passed=sorted({r['payload']['lesson_id'] for r in lessons if r['payload']['correct']})
+    active_ids = {lesson['id'] for lesson in learning_catalog.available_lessons()}
+    passed=sorted(active_ids & {r['payload']['lesson_id'] for r in lessons if r['payload']['correct']})
     return {'experiments':[{k:r[k] for k in ['id','title','created']}|{'market':r['payload']['market'],'data_kind':r['payload']['data_kind']} for r in experiments],
-            'reports':len(records(u['id'],'report')),'passed':passed,'lesson_total':len(LESSONS),
+            'reports':len(records(u['id'],'report')),'passed':passed,'lesson_total':len(active_ids),
             'feedback_count':len(records(u['id'],'feedback'))}
 
 @app.get('/api/datasets')
@@ -317,17 +318,21 @@ def exp(rid:str,request:Request):return get(user(request)['id'],rid,'experiment'
 
 @app.get('/api/lessons')
 def lessons(request:Request):
-    user(request);return [{k:v for k,v in l.items() if k not in {'answer','explanation'}} for l in LESSONS]
+    user(request)
+    return learning_catalog.list_lessons()
 @app.post('/api/lessons/answer')
 def answer(a:Answer,request:Request):
-    u=user(request,True);l=next((x for x in LESSONS if x['id']==a.lesson_id),None)
+    u=user(request,True)
+    l=next((x for x in learning_catalog.available_lessons() if x['id']==a.lesson_id),None)
     if not l:raise HTTPException(404,'课程不存在')
+    if a.answer >= len(l['options']):
+        raise HTTPException(422, '选项超出当前课程范围')
     p={'lesson_id':l['id'],'answer':a.answer,'correct':a.answer==l['answer'],'explanation':l['explanation']}
     save(u['id'],'answer',l['title'],p);return p
 
 
 def rule_explanation(p,q):
-    terms=[f'{term}：{desc}' for term,desc in GLOSSARY.items() if term in q]
+    terms=[f'{term}：{desc}' for term,desc in learning_catalog.available_glossary().items() if term in q]
     m=p['strategies'][2];b=p['strategies'][0]
     text=f'本次实验使用{p["start"]}至{p["end"]}的数据。多指标方法的区间收益为{m["total_return"]*100:.2f}%，历史最大回撤为{m["max_drawdown"]*100:.2f}%，费用为{float(m["fees"]):.2f} {p["currency"]}。平均分配的区间收益为{b["total_return"]*100:.2f}%。\n\n'
     text+='\n\n'.join(terms or ['方法之间的差异来自已设定的排序、选中对象、调仓、现金和退出规则。仅凭这条曲线，不能确定市场涨跌的真实原因。请展开结果页的指标效果和交易记录。'])
@@ -444,6 +449,16 @@ async def market_fetch(a:MarketRequest,request:Request):
       'source':source+'：未复权收盘价；拆股、分红等事件可能造成失真，研究前必须检查。','source_url':'https://tushare.pro/document/2?doc_id=27' if a.market=='CN' else 'https://www.alphavantage.co/documentation/',
       'rights':a.rights,'created_at':now()}
     r=save(u['id'],'dataset',payload['name'],payload);return dataset_meta({**payload,'id':r['id']})
+
+def require_catalog_session(request: Request) -> None:
+    user(request, write=request.method not in {'GET', 'HEAD', 'OPTIONS'})
+
+
+# Keep catalog reads separate from personal /api/cases and graded /api/lessons.
+# Register before the frontend fallback, which otherwise consumes all GET paths.
+for catalog_router in (learning_catalog.router, case_catalog.router):
+    app.include_router(catalog_router, dependencies=[Depends(require_catalog_session)])
+
 
 initialize()
 app.mount('/assets',StaticFiles(directory=ROOT/'web'),name='assets')

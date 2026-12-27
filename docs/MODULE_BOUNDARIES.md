@@ -46,6 +46,13 @@ F4：Tianqi复盘＋Yu操作/指标＋Xiangze解释依据＋Zaixuan保存展示�
 |Xiangze|app/content.py|app/cases.py、tests/test_cases.py、tests/test_content.py|当前 Case 模型和 cases 路由在 app/main.py，先由 Yu 协调适配/搬移；必须交案例查询/比较代码及测试|
 |Tianqi|prompts/runtime/ 四份提示词|app/ai.py、app/retrieval.py、app/learning.py、app/reports.py；对应四份 tests/test_*.py|当前 tutor/lesson/report 路由在 app/main.py，先冻结调用接口与统一存储|
 
-新模块名称是本轮明确的分工落点，不表示它们已经存在或已经实现。本人 PLAN 批准前，scope_active 全为 false；GitHub 不按源码行号授予权限，所以不把 app/main.py 常驻授予三个成员。所有公共注册、依赖锁、共享合同和全局迁移由 Yu 整合。
+新模块名称是本轮明确的分工落点，不表示它们已经存在或已经实现。实施范围以受保护主线的 `.github/team-policy.json` 和对应 PLAN 的 Git blob 为准。GitHub 不按源码行号授予权限，所以不把 app/main.py 常驻授予三个成员。所有公共注册、依赖锁、共享合同和全局迁移由 Yu 整合。
 
 Xiangze 同时负责 content/cases/、content/lessons/、content/glossary/、content/reviews/；Tianqi 负责 prompts/runtime/。成员证据在 evidence/<role>/。三位非开发成员按批次提交到 research/submissions/<role>/、testing/observations/<role>/，开发者审核后代录，不要求他们写脚本、自动化测试或 PR。
+
+
+## 已接入的教学目录
+
+负责人在 `app/main.py` 注册 `/api/catalog` 路由，目录模块沿用 `app/content.py` 和 `app/cases.py`。所有目录读取均要求有效会话。两个校验 POST 还需当前会话的 CSRF 令牌，校验不会发布资料。课程列表与详情隐藏答案及解析。个人案例仍由 `/api/cases` 管理，答题和进度仍由原有学习接口管理。
+
+课程、术语和案例读取时核对审核状态。更改磁盘上的目录文件后需重启服务。开发样本可以带标识展示，但不能作为正式讲解依据。F2 接入时须从服务端保存的演练快照读取 `analysis_as_of` 并指定 `purpose=PRE_PLAN`。F4 使用 `purpose=POST_RUN_LEARNING`。普通目录浏览或客户端指定的日期都不能充当历史资料授权。本次未引入实时行情、外部模型或完整的 F2、F4 流程。
