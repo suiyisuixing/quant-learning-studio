@@ -189,6 +189,36 @@ def api(path, token, data=None):
         return json.load(response)
 
 
+def workflow_pr(run, repo, token):
+    """Identify the current PR using only GitHub metadata, including for forks."""
+    source = run.get('head_repository') or {}
+    branch = run.get('head_branch')
+    owner, _, name = (source.get('full_name') or '').partition('/')
+    if (run.get('event') != 'pull_request' or run.get('status') != 'completed'
+            or run.get('path') != '.github/workflows/checks.yml'
+            or (run.get('repository') or {}).get('full_name') != repo
+            or not owner or not name or not user_id(source.get('id'))
+            or not branch or not re.fullmatch(r'[0-9a-f]{40}', run.get('head_sha') or '')):
+        raise ScopeError('Missing or invalid upstream PR check metadata')
+
+    # The pull_requests list on workflow_run can be empty for forks.
+    # Request two entries so ambiguity fails closed instead of picking one.
+    query = urllib.parse.urlencode({
+        'state': 'open', 'base': 'main', 'head': f'{owner}:{branch}', 'per_page': 2,
+    })
+    rows = api(f'/repos/{repo}/pulls?{query}', token)
+    if not isinstance(rows, list) or len(rows) != 1:
+        raise ScopeError('Expected a single open PR for this check run')
+    pr = rows[0]
+    head = pr['head']
+    if (pr['state'] != 'open' or pr['base']['ref'] != 'main'
+            or pr['base']['repo']['full_name'] != repo
+            or (head.get('repo') or {}).get('id') != source['id']
+            or head['ref'] != branch or head['sha'] != run['head_sha']):
+        raise ScopeError('PR no longer matches the completed checks')
+    return pr['number']
+
+
 def publish(repo, sha, token, state, description):
     run = os.environ.get('GITHUB_RUN_ID')
     payload = {'state':state,'context':'trusted-scope','description':description[:140]}
@@ -208,13 +238,18 @@ def run():
         raise ScopeError('Missing or invalid trusted GitHub execution context')
     event = json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_text())
     event_name = os.environ.get('GITHUB_EVENT_NAME')
-    if event_name not in ('pull_request_target', 'push', 'workflow_dispatch'):
+    if (event_name not in ('workflow_run', 'push', 'workflow_dispatch')
+            or os.environ.get('GITHUB_REF') != 'refs/heads/main'):
         raise ScopeError('This privileged gate cannot run from an untrusted PR workflow')
     policy = validate_policy(json.loads(Path(args.policy).read_text()))
-    number = event.get('pull_request', {}).get('number') or event.get('number') or event.get('inputs', {}).get('pull_request')
+    upstream = event.get('workflow_run') or {}
+    if event_name == 'workflow_run':
+        number = workflow_pr(upstream, repo, token)
+    else:
+        number = event.get('inputs', {}).get('pull_request') if event_name == 'workflow_dispatch' else None
     if not number:
-        if event_name not in ('push', 'workflow_dispatch') or os.environ.get('GITHUB_REF') != 'refs/heads/main':
-            raise ScopeError('No PR and not trusted main validation')
+        if event_name == 'workflow_run':
+            raise ScopeError('Missing upstream PR number')
         publish(repo,trusted_sha,token,'success','Trusted main policy validated; no member PR evaluated')
         print('Trusted main validation; no member PR was simulated.')
         return
@@ -223,6 +258,8 @@ def run():
     number = int(number)
     pr = api(f'/repos/{repo}/pulls/{number}',token)
     sha = pr['head']['sha']
+    if event_name == 'workflow_run' and sha != upstream['head_sha']:
+        raise ScopeError('PR head changed after the upstream checks')
     if pr['base']['repo']['full_name'] != repo or pr['base']['ref'] != 'main' or pr['state'] != 'open':
         raise ScopeError('PR is not open against this main branch')
     binding=f'PR #{number}; head {sha[:10]}; policy {trusted_sha[:10]}'

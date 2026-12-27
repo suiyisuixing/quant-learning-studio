@@ -43,7 +43,9 @@ Zaixuan=3165349449-tech、Xiangze=trave1er999、Tianqi=tianqih649-glitch 均为�
 ## 5. CI的信任边界
 普通PR测试：GitHub托管临时runner、只读GITHUB_TOKEN、无生产与付费API秘密，测试输入为允许公开的合成样例。不要用自带机密的开发主机执行未知PR。
 
-可信范围门禁可用只处理元数据的pull_request_target，或等效上游可信检查器。只能读取可信policy和GitHub变更列表；不能checkout/build/install/eval/import fork代码，不能执行PR里的“修复脚本”，不能把不可信artifact内容当授权。只有回写检查状态必要的权限，不使用owner PAT。
+[GitHub 对公开仓库默认限制 pull_request_target](https://docs.github.com/en/actions/reference/security/securely-using-pull_request_target#default-policy-for-pull_request_target)。本版合入 main 后，只读的 Product and repository checks 在 PR 上运行，完成后由 [workflow_run](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflow_run) 触发可信范围检查。后者仅检出受保护的 main，按 GitHub 提供的源仓库 ID、分支和提交 SHA 匹配唯一的开放 PR。缺少匹配、匹配不唯一或提交已变时，检查停止，不给新提交沿用旧结果。产品和仓库检查仍须各自通过。
+
+范围检查只读可信策略和 GitHub 元数据。不得检出、构建或执行 PR 代码，也不读取上游任务产物或缓存。令牌只允许读取仓库内容、读取 PR 和回写状态，不使用个人令牌。切换生效前或需要重新核对时，可在 main 上运行 governance.yml 的 workflow_dispatch，输入 PR 编号，并在该 PR 最新提交上核对 trusted-scope。
 
 主分支保护和CODEOWNERS以owner为审查者；不可把没有write权限的成员误写成有效CODEOWNER。不同check唯一命名并实际运行后再设置为必需。自动检查配置失败时报告失败，保留无write＋人工审查底线，不声称已经强制目录隔离。
 
