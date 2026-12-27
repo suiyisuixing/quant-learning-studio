@@ -445,6 +445,28 @@ def test_http_validate_case_ignores_client_approval(client):
     assert client.post('/api/catalog/validate/case', json=bad).json()['valid'] is False
 
 
+@pytest.mark.parametrize('version', ['1.2.3', '001.02.000', '１２.٣.٤'])
+def test_http_validate_case_preserves_decimal_version(client, version):
+    payload = valid_case(source_id='src-dev-fixture', version=version)
+    result = client.post('/api/catalog/validate/case', json=payload)
+    assert result.status_code == 200
+    body = result.json()
+    assert body['valid'] is True and body['normalized']['version'] == version
+
+
+@pytest.mark.parametrize('version', [
+    '', '1.2', '1.2.3.4', '.2.3', '1..3', '1.2.', ' 1.2.3', '1.2.3\n',
+    '1.2.3-beta', '1.².3', '1．2．3', None, 123, ['1', '2', '3'],
+])
+def test_http_validate_case_rejects_invalid_version(client, version):
+    payload = valid_case(source_id='src-dev-fixture', version=version)
+    result = client.post('/api/catalog/validate/case', json=payload)
+    assert result.status_code == 200
+    body = result.json()
+    assert body['valid'] is False
+    assert body['reasons'] == ['字段 version 必须是形如 1.0.0 的版本号']
+
+
 def test_http_validate_case_reports_type_errors(client):
     url = '/api/catalog/validate/case'
     payload = valid_case(source_id='src-dev-fixture')

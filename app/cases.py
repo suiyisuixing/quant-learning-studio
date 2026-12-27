@@ -7,7 +7,7 @@ for formal explanation, and client-supplied "approved" flags never replace the
 server-side review state.
 """
 from __future__ import annotations
-import json, os, re
+import json, os
 from datetime import date
 from pathlib import Path
 from fastapi import APIRouter, HTTPException
@@ -26,7 +26,6 @@ REVIEW_DECISIONS = ('ACCEPTED', 'RETURNED')
 EXPLANATION_USES = {'PRE_PLAN': 'F2', 'POST_RUN_LEARNING': 'F4'}
 REVIEW_PURPOSES = (*EXPLANATION_USES, 'DEVELOPMENT_REFERENCE')
 SOURCE_USES = ('F1', 'F2', 'F3', 'F4', 'DEV_CHECK', *REVIEW_PURPOSES)
-VERSION_PATTERN = re.compile(r'\d+\.\d+\.\d+')
 
 CASE_REQUIRED = ['case_id', 'version', 'market', 'subject', 'object_type', 'material_type',
                  'currency', 'source_id', 'known_fields', 'unknown_fields', 'limitations', 'review_status']
@@ -150,7 +149,8 @@ def validate_case(case, source_ids=None, seen_ids=None, today=None):
     _require_str(case.get('subject'), 'subject', errors)
     _require_str(case.get('limitations'), 'limitations', errors)
     version = case.get('version')
-    if not isinstance(version, str) or not VERSION_PATTERN.fullmatch(version):
+    version_parts = version.split('.', 3) if isinstance(version, str) else ()
+    if len(version_parts) != 3 or not all(part.isdecimal() for part in version_parts):
         errors.append('字段 version 必须是形如 1.0.0 的版本号')
     market = case.get('market')
     if market not in MARKETS:
