@@ -10,7 +10,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from app import content as content_mod
+from app import cases as cases_mod, content as content_mod
 
 
 @pytest.fixture
@@ -94,10 +94,13 @@ def test_validate_glossary_rejects_bad_entries():
 
 
 def test_validate_catalog_rejects_invalid_documents():
-    lessons = {'catalog_version': '1.0.0', 'scope': 'LESSON', 'source_id': 's', 'review_status': 'REVIEWED', 'lessons': [valid_lesson()]}
-    glossary = {'catalog_version': '1.0.0', 'scope': 'GLOSSARY', 'source_id': 's', 'review_status': 'REVIEWED', 'terms': [valid_term()]}
+    lessons = {'catalog_version': '1.0.0', 'scope': 'LESSON', 'origin': 'ORIGINAL_AUTHORED', 'source_id': 's',
+               'review_status': 'REVIEWED', 'lessons': [valid_lesson()]}
+    glossary = {'catalog_version': '1.0.0', 'scope': 'GLOSSARY', 'origin': 'ORIGINAL_AUTHORED', 'source_id': 's',
+                'review_status': 'REVIEWED', 'terms': [valid_term()]}
     assert content_mod.validate_catalog(lessons, glossary) is True
-    for broken in (dict(lessons, scope='WRONG'), dict(lessons, lessons=[]), dict(lessons, review_status='NOPE'), dict(lessons, source_id=None)):
+    for broken in (dict(lessons, scope='WRONG'), dict(lessons, lessons=[]), dict(lessons, review_status='NOPE'),
+                   dict(lessons, review_status=[]), dict(lessons, source_id=None), dict(lessons, origin=None)):
         with pytest.raises(content_mod.ContentError):
             content_mod.validate_catalog(broken, glossary)
 
@@ -105,10 +108,12 @@ def test_validate_catalog_rejects_invalid_documents():
 def test_load_content_rejects_bad_temp_dir(tmp_path):
     (tmp_path / 'lessons').mkdir(parents=True)
     (tmp_path / 'glossary').mkdir(parents=True)
-    (tmp_path / 'lessons' / 'lessons.json').write_text(json.dumps({'catalog_version': '1.0.0', 'scope': 'LESSON', 'source_id': 's', 'review_status': 'REVIEWED', 'lessons': []}), encoding='utf-8')
-    (tmp_path / 'glossary' / 'glossary.json').write_text(json.dumps({'catalog_version': '1.0.0', 'scope': 'GLOSSARY', 'source_id': 's', 'review_status': 'REVIEWED', 'terms': [valid_term()]}), encoding='utf-8')
-    with pytest.raises(content_mod.ContentError):
+    meta = {'catalog_version': '1.0.0', 'origin': 'ORIGINAL_AUTHORED', 'source_id': 's', 'review_status': 'REVIEWED'}
+    (tmp_path / 'lessons' / 'lessons.json').write_text(json.dumps(dict(meta, scope='LESSON', lessons=[])), encoding='utf-8')
+    (tmp_path / 'glossary' / 'glossary.json').write_text(json.dumps(dict(meta, scope='GLOSSARY', terms=[valid_term()])), encoding='utf-8')
+    with pytest.raises(content_mod.ContentError) as exc:
         content_mod.load_content(tmp_path)
+    assert any('lessons' in reason for reason in exc.value.reasons)
 
 
 def test_missing_content_file_raises(tmp_path):
@@ -122,6 +127,68 @@ def test_require_reviewed_blocks_unreviewed_doc():
         content_mod.require_reviewed({'review_status': 'UNREVIEWED'}, '课程')
 
 
+def test_loading_uses_only_the_local_catalog_reviews(tmp_path, monkeypatch):
+    for name in ('lessons', 'glossary', 'reviews'):
+        (tmp_path / name).mkdir()
+    def write(name, document):
+        (tmp_path / name / f'{name}.json').write_text(json.dumps(document), encoding='utf-8')
+
+    write('lessons', dict(content_mod._LESSONS_DOC, review_status='REJECTED'))
+    write('glossary', dict(content_mod._GLOSSARY_DOC, review_status='UNREVIEWED'))
+    write('reviews', cases_mod.review_records())
+    lessons, glossary = content_mod.load_content(tmp_path)
+    assert not lessons['lessons'] and not glossary['terms']
+    write('lessons', content_mod._LESSONS_DOC)
+    write('glossary', content_mod._GLOSSARY_DOC)
+    reviews = cases_mod.review_records()
+    records = [r for r in reviews['records'] if r['target'] == 'content/glossary/glossary.json']
+    write('reviews', dict(reviews, records=records))
+    lessons, glossary = content_mod.load_content(tmp_path)
+    assert not lessons['lessons'] and glossary['terms']
+    monkeypatch.setattr(content_mod, 'DEFAULT_CONTENT_DIR', tmp_path)
+    lessons, glossary = content_mod.load_content()
+    assert not lessons['lessons'] and glossary['terms']
+
+
+def test_revocation_blocks_active_lessons_and_glossary(monkeypatch, client):
+    assert content_mod.available_lessons() == content_mod.LESSONS
+    assert content_mod.available_glossary() == content_mod.GLOSSARY
+    assert content_mod.reviewed_lesson('risk')['answer'] == 1
+    records = cases_mod.review_records()['records']
+    lesson_review = next(r for r in records if r['target'] == 'content/lessons/lessons.json')
+    monkeypatch.setitem(lesson_review, 'decision', 'RETURNED')
+    assert not content_mod.available_lessons() and not content_mod.list_lessons()
+    assert content_mod.available_glossary()
+    with pytest.raises(content_mod.ContentError):
+        content_mod.reviewed_lesson('risk')
+    with pytest.raises(content_mod.ContentError):
+        content_mod.get_lesson('risk', include_answer=True)
+    assert client.get('/api/catalog/lessons/risk').status_code in (403, 404)
+    assert not client.get('/api/catalog/lessons').json()['lessons']
+    glossary_review = next(r for r in records if r['target'] == 'content/glossary/glossary.json')
+    monkeypatch.setitem(glossary_review, 'purpose', 'DEVELOPMENT_REFERENCE')
+    assert not content_mod.available_glossary()
+    assert not content_mod.list_glossary() and not content_mod.lookup_terms('最大回撤')
+    assert not client.get('/api/catalog/glossary').json()['terms']
+    assert client.get('/api/catalog/metadata').json()['glossary']['count'] == 0
+
+
+def test_directory_status_alone_can_block_a_valid_review(monkeypatch):
+    monkeypatch.setitem(content_mod._LESSONS_DOC, 'review_status', 'UNREVIEWED')
+    monkeypatch.setitem(content_mod._GLOSSARY_DOC, 'review_status', 'REJECTED')
+    assert not content_mod.list_lessons()
+    assert not content_mod.list_glossary()
+    with pytest.raises(content_mod.ContentError):
+        content_mod.reviewed_lesson('risk')
+
+
+def test_invalid_active_review_fails_closed(monkeypatch, client):
+    review = next(r for r in cases_mod.review_records()['records'] if r['target'] == 'content/lessons/lessons.json')
+    monkeypatch.setitem(review, 'purpose', None)
+    assert not client.get('/api/catalog/lessons').json()['lessons']
+    assert not content_mod.available_lessons()
+
+
 def test_http_lessons_and_glossary(client):
     lessons = client.get('/api/catalog/lessons').json()
     assert lessons['lessons'] and all('answer' not in row for row in lessons['lessons'])
@@ -131,6 +198,18 @@ def test_http_lessons_and_glossary(client):
     glossary = client.get('/api/catalog/glossary').json()
     assert glossary['terms'] and glossary['terms'][0]['term']
     assert client.get('/api/catalog/metadata').status_code == 200
+
+
+def test_http_quiz_does_not_expose_answers_even_on_request(client):
+    public = client.get('/api/catalog/lessons?include_answer=true').json()
+    assert public['lessons']
+    for row in public['lessons']:
+        assert {'answer', 'explanation'}.isdisjoint(row)
+        detail = client.get(f"/api/catalog/lessons/{row['id']}?include_answer=true").json()
+        assert detail['lesson'] == row
+        assert all(detail[key] == public[key] for key in ('version', 'source_id', 'review_status'))
+        private = content_mod.get_lesson(row['id'], include_answer=True)
+        assert private['explanation'] and 0 <= private['answer'] < len(row['options'])
 
 
 def test_http_validate_content(client):

@@ -3,9 +3,9 @@ name: Trusted scope gate
 on:
   push:
     branches: [main]
-  pull_request_target:
-    branches: [main]
-    types: [opened, synchronize, reopened, edited, ready_for_review]
+  workflow_run:
+    workflows: ["Product and repository checks"]
+    types: [completed]
   workflow_dispatch:
     inputs:
       pull_request:
@@ -18,7 +18,10 @@ permissions:
 
 jobs:
   scope-evaluator:
-    if: github.ref == 'refs/heads/main'
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name != 'workflow_run' ||
+       github.event.workflow_run.event == 'pull_request')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -26,8 +29,8 @@ jobs:
       pull-requests: read
       statuses: write
     steps:
-      # On pull_request_target, both workflow and checkout come from trusted
-      # default-branch code. Never check out a PR head/merge or execute its files.
+      # Only the default branch supplies code and policy. Never check out a
+      # PR ref, restore its caches or download artifacts from the upstream run.
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false

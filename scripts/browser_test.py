@@ -3,7 +3,7 @@ The environment blocks browser URL navigation. This harness injects the shipped
 HTML/CSS/JS into about:blank, replaces ONLY transport with a test bridge, and
 exercises the real backend. Not a network/Safari/real-user acceptance test.
 """
-import os,json,uuid,re,base64,tempfile
+import os,json,uuid,base64,tempfile
 from pathlib import Path
 os.environ['QLAB_DB']=str(Path(tempfile.mkdtemp(prefix='qlab-ui-'))/'ui.db')
 from fastapi.testclient import TestClient
@@ -30,7 +30,13 @@ def mount(context,client,route='welcome'):
         res=client.request(payload['method'],payload['path'],headers=payload.get('headers',{}),content=payload.get('body'))
         return {'status':res.status_code,'body':res.text}
     page.expose_function('backendForTest',bridge)
-    source=(ROOT/'web/index.html').read_text();source=re.sub(r'<link[^>]+>|<script.*?</script>','',source)
+    # The fixture is the checked-in page. Let Chromium parse it before the
+    # test injects its own local CSS, JavaScript and transport exactly once.
+    source=page.evaluate("""html => {
+        const doc = new DOMParser().parseFromString(html, "text/html");
+        doc.querySelectorAll("link, script").forEach(node => node.remove());
+        return "<!doctype html>" + doc.documentElement.outerHTML;
+    }""", (ROOT/'web/index.html').read_text(encoding='utf-8'))
     page.set_content(source)
     page.add_style_tag(content=(ROOT/'web/style.css').read_text())
     page.evaluate('''()=>{window.fetch=async(url,opt={})=>{const result=await window.backendForTest({path:url,method:opt.method||'GET',headers:opt.headers||{},body:opt.body});return {ok:result.status>=200&&result.status<300,status:result.status,json:async()=>JSON.parse(result.body)};};}''')
@@ -41,7 +47,7 @@ def mount(context,client,route='welcome'):
     return page
 
 with sync_playwright() as pw:
-    browser=pw.chromium.launch(executable_path='/usr/bin/chromium',headless=True,args=['--no-sandbox','--disable-dev-shm-usage'])
+    browser=pw.chromium.launch(executable_path=os.environ.get('QLAB_BROWSER_EXECUTABLE') or '/usr/bin/chromium',headless=True,args=['--no-sandbox','--disable-dev-shm-usage'])
     context=browser.new_context(viewport={'width':1440,'height':1000},device_scale_factor=1)
     client=TestClient(app);page=mount(context,client)
     page.get_by_role('heading',name='看懂一次选择，').wait_for();page.screenshot(path=str(OUT/'desktop-welcome.png'),full_page=True)

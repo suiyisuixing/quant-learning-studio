@@ -9,6 +9,7 @@ from __future__ import annotations
 import json, os
 from pathlib import Path
 from fastapi import APIRouter, HTTPException
+from app import cases
 
 VERSION = 'qlab-content-catalog-1.0.0'
 ROOT = Path(__file__).resolve().parent.parent
@@ -16,7 +17,7 @@ DEFAULT_CONTENT_DIR = Path(os.environ.get('QLAB_CONTENT_DIR', str(ROOT / 'conten
 
 LESSON_REQUIRED = ['id', 'title', 'minutes', 'tag', 'body', 'question', 'options', 'answer', 'explanation']
 GLOSSARY_REQUIRED = ['term', 'definition']
-REVIEW_STATUSES = {'REVIEWED', 'UNREVIEWED', 'REJECTED'}
+REVIEW_STATUSES = ('REVIEWED', 'UNREVIEWED', 'REJECTED')
 PUBLIC_LESSON_EXCLUDE = {'answer', 'explanation'}
 
 
@@ -108,6 +109,7 @@ def validate_catalog(lessons_doc, glossary_doc):
         if doc.get('scope') != scope:
             errors.append(f'{label}目录 scope 必须是 {scope}')
         _require_str(doc.get('catalog_version'), f'{label}目录 catalog_version', errors)
+        _require_str(doc.get('origin'), f'{label}目录 origin', errors)
         _require_str(doc.get('source_id'), f'{label}目录 source_id', errors)
         if doc.get('review_status') not in REVIEW_STATUSES:
             errors.append(f'{label}目录 review_status 非法')
@@ -124,11 +126,30 @@ def validate_catalog(lessons_doc, glossary_doc):
     return True
 
 
+def _read_status(doc, reviews=None):
+    if doc.get('review_status') != 'REVIEWED':
+        return doc.get('review_status')
+    name = 'lessons' if doc['scope'] == 'LESSON' else 'glossary'
+    records = (cases.review_records() if reviews is None else reviews)['records']
+    matching = (r for r in records if r.get('target_type') == 'AUTHORED_CONTENT'
+                and r.get('target') == f'content/{name}/{name}.json')
+    return 'REVIEWED' if cases.reviewed_purposes(matching) else 'UNREVIEWED'
+
+
 def load_content(content_dir=None):
     base = Path(content_dir) if content_dir else DEFAULT_CONTENT_DIR
     lessons_doc = _read_json(base / 'lessons' / 'lessons.json')
     glossary_doc = _read_json(base / 'glossary' / 'glossary.json')
     validate_catalog(lessons_doc, glossary_doc)
+    try:
+        reviews = cases.load_reviews(base) if base != cases.DEFAULT_CONTENT_DIR else cases.review_records()
+    except cases.CaseError as exc:
+        raise ContentError('内容复核记录不可用', exc.reasons) from exc
+    # Older callers import the collections directly. Never put withdrawn entries in them.
+    for doc, key in ((lessons_doc, 'lessons'), (glossary_doc, 'terms')):
+        doc['review_status'] = _read_status(doc, reviews)
+        if doc['review_status'] != 'REVIEWED':
+            doc[key] = []
     return lessons_doc, glossary_doc
 
 
@@ -137,13 +158,21 @@ LESSONS = list(_LESSONS_DOC['lessons'])
 GLOSSARY = {item['term']: item['definition'] for item in _GLOSSARY_DOC['terms']}
 
 
+def available_lessons():
+    return LESSONS if _read_status(_LESSONS_DOC) == 'REVIEWED' else []
+
+
+def available_glossary():
+    return GLOSSARY if _read_status(_GLOSSARY_DOC) == 'REVIEWED' else {}
+
+
 def public_lesson(lesson):
     return {key: value for key, value in lesson.items() if key not in PUBLIC_LESSON_EXCLUDE}
 
 
 def list_lessons(tag=None, q=None):
     out = []
-    for lesson in LESSONS:
+    for lesson in available_lessons():
         if tag and lesson['tag'] != tag:
             continue
         if q and not any(q in str(lesson.get(field, '')) for field in ('title', 'body', 'question', 'tag')):
@@ -153,7 +182,7 @@ def list_lessons(tag=None, q=None):
 
 
 def get_lesson(lesson_id, include_answer=False):
-    lesson = next((item for item in LESSONS if item['id'] == lesson_id), None)
+    lesson = next((item for item in available_lessons() if item['id'] == lesson_id), None)
     if lesson is None:
         raise ContentError(f'课程不存在：{lesson_id}', [f'课程不存在：{lesson_id}'])
     return dict(lesson) if include_answer else public_lesson(lesson)
@@ -161,30 +190,35 @@ def get_lesson(lesson_id, include_answer=False):
 
 def list_glossary(q=None):
     out = []
-    for term in _GLOSSARY_DOC['terms']:
-        if q and q not in term['term'] and q not in term['definition']:
+    for term, definition in available_glossary().items():
+        if q and q not in term and q not in definition:
             continue
-        out.append({'term': term['term'], 'definition': term['definition'],
+        out.append({'term': term, 'definition': definition,
                     'version': _GLOSSARY_DOC['catalog_version'], 'scope': _GLOSSARY_DOC['scope'],
                     'source_id': _GLOSSARY_DOC['source_id'], 'review_status': _GLOSSARY_DOC['review_status']})
     return out
 
 
 def lookup_terms(text):
-    return [term for term in GLOSSARY if term in (text or '')]
+    return [term for term in available_glossary() if term in (text or '')]
 
 
 def content_metadata():
+    def metadata(doc, count):
+        return {key: doc[key] for key in ('catalog_version', 'scope', 'origin', 'source_id')} | {
+            'count': count, 'review_status': _read_status(doc)}
+
     return {
         'catalog_version': VERSION,
-        'lessons': {key: _LESSONS_DOC[key] for key in ('catalog_version', 'scope', 'origin', 'source_id', 'review_status')} | {'count': len(LESSONS)},
-        'glossary': {key: _GLOSSARY_DOC[key] for key in ('catalog_version', 'scope', 'origin', 'source_id', 'review_status')} | {'count': len(_GLOSSARY_DOC['terms'])},
+        'lessons': metadata(_LESSONS_DOC, len(available_lessons())),
+        'glossary': metadata(_GLOSSARY_DOC, len(available_glossary())),
     }
 
 
 def require_reviewed(doc, label):
-    if doc.get('review_status') != 'REVIEWED':
-        raise ContentError(f'{label}尚未通过审核，不能用于正式解释', [f'{label} review_status={doc.get("review_status")}'])
+    status = _read_status(doc) if doc.get('scope') in ('LESSON', 'GLOSSARY') else doc.get('review_status')
+    if status != 'REVIEWED':
+        raise ContentError(f'{label}尚未通过审核，不能用于正式解释', [f'{label} review_status={status}'])
     return True
 
 
@@ -199,13 +233,14 @@ router = APIRouter(prefix='/api/catalog', tags=['content-catalog'])
 @router.get('/lessons')
 def api_lessons(tag: str | None = None, q: str | None = None):
     return {'version': _LESSONS_DOC['catalog_version'], 'source_id': _LESSONS_DOC['source_id'],
-            'review_status': _LESSONS_DOC['review_status'], 'lessons': list_lessons(tag, q)}
+            'review_status': _read_status(_LESSONS_DOC), 'lessons': list_lessons(tag, q)}
 
 
 @router.get('/lessons/{lesson_id}')
-def api_lesson(lesson_id: str, include_answer: bool = False):
+def api_lesson(lesson_id: str):
     try:
-        return {'lesson': get_lesson(lesson_id, include_answer)}
+        return {'version': _LESSONS_DOC['catalog_version'], 'source_id': _LESSONS_DOC['source_id'],
+                'review_status': _LESSONS_DOC['review_status'], 'lesson': get_lesson(lesson_id)}
     except ContentError as exc:
         raise HTTPException(404, str(exc))
 
@@ -213,7 +248,7 @@ def api_lesson(lesson_id: str, include_answer: bool = False):
 @router.get('/glossary')
 def api_glossary(q: str | None = None):
     return {'version': _GLOSSARY_DOC['catalog_version'], 'source_id': _GLOSSARY_DOC['source_id'],
-            'review_status': _GLOSSARY_DOC['review_status'], 'terms': list_glossary(q)}
+            'review_status': _read_status(_GLOSSARY_DOC), 'terms': list_glossary(q)}
 
 
 @router.get('/metadata')

@@ -47,4 +47,4 @@ Windows 使用 py -3 run.py 或 start.bat；本次是否实测以初始化报告
 .venv/bin/python -m pytest -q
 .venv/bin/python scripts/http_smoke.py
 ```
-运行测试前清除真实 QLAB API 凭据，并设置 QLAB_DB 到临时隔离位置。不要对任何真实数据库测试。发布使用 [精确导入清单](docs/SOURCE_IMPORT.json)；旧包内测试证据未上传或算成本次结果。
+运行测试前清除真实 QLAB API 凭据，并设置 QLAB_DB 到临时隔离位置。不要对任何真实数据库测试。[精确导入清单](docs/SOURCE_IMPORT.json) 记录首次导入时的文件版本。后续维护更新了依赖，安装时以当前的 [运行依赖](requirements.txt) 和 [开发依赖](requirements-dev.txt) 为准。旧包内的测试证据未上传，也不计入本次验证。

@@ -30,6 +30,11 @@ content_module.mount(app)
 - 案例依据：`GET /api/catalog/cases/{case_id}` 返回带 `version_binding` 的记录，作为当时依据时必须同时保存 `case_id`/`version`/`source_id`。
 - 只使用 `review_status=REVIEWED` 的内容；本模块不生成 AI 文本、不保存学生作答与报告（属 Tianqi）。
 
+**维护者整合补充（2026-12-27）**
+
+- 课程及术语还需通过本目录的文件复核。主站用 `app.content.available_lessons()` 和 `available_glossary()` 读取当前可用条目。修改磁盘上的 JSON 后需重启服务。公开课程接口不返回答案与解析。
+- 案例列表和详情仅在展示时省略用途。F2 传 `purpose=PRE_PLAN&analysis_as_of=YYYY-MM-DD`，截止日取自服务端快照。F4 传 `purpose=POST_RUN_LEARNING`。指定用途即启用正式解释筛选，仅有 `for_explanation=true` 时列出当前获准用途，不能证明在历史时点可用。缺少必要日期、非法日期或未来日期返回 422，不符合用途或时点的案例从列表排除，详情返回 403。
+
 ## 4. 给 Yifan.Mao / Guanjie.Xue / Yuntao.Min（资料与真人测试）
 
 按 `templates/SOURCE_CARD.md` 提交资料卡到 `research/submissions/<role>/`，含原文定位（PDF 页/章节）、用途（PRE_PLAN / POST_RUN_LEARNING / DEVELOPMENT_REFERENCE）、许可状态与可得时间。本人按 XZ-05 复核并记录 `content/reviews/reviews.json`；许可不清或定位缺失将退回并写明原因，不使用未审来源。
