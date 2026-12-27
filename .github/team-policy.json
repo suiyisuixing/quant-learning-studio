@@ -78,7 +78,7 @@
       "participation_status": "AWAITING_MEMBER_CONFIRMATION",
       "plan_path": "plans/xiangze-zhu/PLAN.md",
       "plan_scope_active": true,
-      "scope_active": false,
+      "scope_active": true,
       "code_paths": [
         "app/content.py",
         "app/cases.py",
@@ -93,7 +93,32 @@
         "content/reviews/"
       ],
       "source_mapping_status": "VERIFIED_BASELINE_WITH_PLANNED_MODULE_EXTRACTIONS",
-      "implementation_approval": null,
+      "implementation_approval": {
+        "approved_by": 245487910,
+        "approved_task": "Issue #4, XZ-01 through XZ-07",
+        "approved_on": "2026-12-27",
+        "plan_blob_sha": "6b375e5320753875bc4d562e280c016552ed2714",
+        "approved_paths": [
+          "app/cases.py",
+          "app/content.py",
+          "content/cases/README.md",
+          "content/cases/cases.json",
+          "content/cases/sources.json",
+          "content/glossary/README.md",
+          "content/glossary/glossary.json",
+          "content/lessons/README.md",
+          "content/lessons/lessons.json",
+          "content/reviews/README.md",
+          "content/reviews/reviews.json",
+          "evidence/xiangze-zhu/DELIVERY.md",
+          "evidence/xiangze-zhu/INTERFACE_REQUEST.md",
+          "evidence/xiangze-zhu/README.md",
+          "evidence/xiangze-zhu/http-smoke.txt",
+          "evidence/xiangze-zhu/test-run.txt",
+          "tests/test_cases.py",
+          "tests/test_content.py"
+        ]
+      },
       "submission_mode": "FORK_PR",
       "direct_upstream_write": false
     },
@@ -194,5 +219,5 @@
       "direct_upstream_write": false
     }
   ],
-  "activation_note": "Exact archive/UI baseline verified. Code paths include existing files and explicitly planned new modules; shared app/main.py remains owner-only. All implementation scopes remain inactive until exact member PLAN approval. The R3 policy becomes trusted only after this owner PR is merged."
+  "activation_note": "Only exact implementation_approval paths are active for a verified member with a matching PLAN blob on main. Shared app/main.py remains owner-only. Members submit changes by fork PR without upstream write access."
 }
