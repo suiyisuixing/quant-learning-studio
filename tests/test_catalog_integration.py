@@ -104,3 +104,123 @@ def test_withdrawal_hides_both_catalog_and_original_paths(client, monkeypatch):
     assert client.post('/api/lessons/answer', json={'lesson_id': 'risk', 'answer': 1},
                        headers=csrf).status_code == 404
     assert definition not in main.rule_explanation(sample, term)
+
+
+@pytest.fixture
+def history(client):
+    csrf = register(client)
+    experiment = client.post('/api/experiments', headers=csrf,
+                             json={'client_key': secrets.token_hex(8)}).json()
+    chat = client.post('/api/tutor', headers=csrf, json={
+        'experiment_id': experiment['id'], 'question': '请解释最大回撤和多因子',
+    }).json()
+    report = client.post('/api/reports', headers=csrf, json={
+        'experiment_id': experiment['id'], 'chat_id': chat['id'], 'reflection': '保留我的反思',
+    }).json()
+    assert content.GLOSSARY['最大回撤'] in report['payload']['chat']['text']
+    return csrf, chat, report
+
+
+def test_withdrawal_filters_history_and_downloads_without_overwriting_snapshots(client, history, monkeypatch):
+    csrf, chat, report = history
+    definition = content.GLOSSARY['最大回撤']
+    chat_url = '/api/chats/' + chat['id']
+    report_url = '/api/reports/' + report['id']
+    with monkeypatch.context() as revoked:
+        for record in cases.review_records()['records']:
+            if record['target'] == 'content/glossary/glossary.json':
+                revoked.setitem(record, 'decision', 'RETURNED')
+        paths = [chat_url, report_url, '/api/me/export']
+        paths.extend(report_url + '/download?format=' + fmt for fmt in ('md', 'html', 'json'))
+        responses = {path: client.get(path) for path in paths}
+        assert all(response.status_code == 200 for response in responses.values())
+        assert not [path for path, response in responses.items() if definition in response.text]
+        assert all('撤回' in response.text for response in responses.values())
+        public = responses[chat_url].json()['payload']
+        assert public['question'] == chat['payload']['question']
+        assert public['sources'] == chat['payload']['sources']
+        assert public['text'].split('\n\n')[0] == chat['payload']['text'].split('\n\n')[0]
+        saved = responses[report_url].json()['payload']
+        assert saved['chat'] == public and saved['reflection'] == '保留我的反思'
+        assert saved['experiment'] == report['payload']['experiment']
+        new_report = client.post('/api/reports', headers=csrf, json={
+            'experiment_id': public['experiment_id'], 'chat_id': chat['id'],
+        }).json()
+        assert new_report['payload']['chat'] == public
+    assert client.get(chat_url).json() == chat
+    assert client.get(report_url).json() == report
+    assert client.get('/api/reports/' + new_report['id']).json()['payload']['chat'] == chat['payload']
+
+
+def test_export_rechecks_answer_text_but_keeps_original_grade(client, monkeypatch):
+    csrf = register(client)
+    lesson = content.get_lesson('risk', include_answer=True)
+    answer = client.post('/api/lessons/answer', headers=csrf, json={
+        'lesson_id': 'risk', 'answer': 1,
+    }).json()
+
+    def exported():
+        return client.get('/api/me/export').json()['records']['answer'][0]
+
+    original = exported()
+    assert original['payload'] == answer and original['title'] == lesson['title']
+    for revoked in (True, False):
+        with monkeypatch.context() as changed:
+            if revoked:
+                for record in cases.review_records()['records']:
+                    if record['target'] == 'content/lessons/lessons.json':
+                        changed.setitem(record, 'decision', 'RETURNED')
+            else:
+                changed.setattr(content, 'LESSONS', [dict(lesson, title='新标题', explanation='新解析', answer=0)])
+            row = exported()
+            assert row['id'] == original['id'] and '撤回' in row['title']
+            assert '撤回' in row['payload']['explanation']
+            assert lesson['title'] not in str(row) and lesson['explanation'] not in str(row)
+            assert row['payload'] == dict(answer, explanation=row['payload']['explanation'])
+    assert exported() == original
+
+
+def test_partial_changes_also_protect_legacy_snapshots_and_leave_other_text_alone(client, history, monkeypatch):
+    csrf, chat, report = history
+    owner = client.get('/api/me').json()['id']
+    legacy = {key: chat['payload'][key] for key in ('experiment_id', 'mode', 'text', 'question')}
+    assert main.save(owner, 'chat', legacy['question'], legacy)['payload'] == legacy
+    main.save(owner, 'report', '旧版报告', dict(report['payload'], chat=legacy))
+    unrelated = client.post('/api/tutor', headers=csrf, json={
+        'experiment_id': legacy['experiment_id'], 'question': '请解释实验结果',
+    }).json()
+    model = dict(legacy, mode='LIVE_AI_UNVERIFIED_TEXT', text='模拟模型讲解')
+    main.save(owner, 'chat', legacy['question'], model)
+    old = content.GLOSSARY['最大回撤']
+    kept = content.GLOSSARY['多因子']
+    monkeypatch.delitem(content.GLOSSARY, '最大回撤')
+    for replacement in (None, '同名的新释义'):
+        if replacement:
+            monkeypatch.setitem(content.GLOSSARY, '最大回撤', replacement)
+        rows = client.get('/api/me/export').json()['records']
+        chats = [row['payload'] for row in rows['chat']]
+        assert model in chats and unrelated['payload'] in chats
+        attached = [row['payload']['chat'] for row in rows['report']]
+        cited = [item for item in chats + attached if kept in item['text']]
+        assert len(cited) == 4 and all('撤回' in item['text'] for item in cited)
+        assert old not in str(rows) and '同名的新释义' not in str(rows)
+
+
+def test_multiline_quote_is_checked_as_a_unit_and_unknown_legacy_layout_fails_closed(client, history, monkeypatch):
+    csrf, chat, _ = history
+    term = '测试术语'
+    definition = '第一段\n\n第二段\n'
+    monkeypatch.setitem(content.GLOSSARY, term, definition)
+    result = client.post('/api/tutor', headers=csrf, json={
+        'experiment_id': chat['payload']['experiment_id'], 'question': term,
+    }).json()
+    assert term + '：' + definition + '\n\n当前' in result['payload']['text']
+    assert '_quote_ids' not in result['payload']
+    owner = client.get('/api/me').json()['id']
+    legacy = dict(result['payload'], text=term + '：' + definition + '\n\n不明确的旧格式\n\n结束')
+    main.save(owner, 'chat', term, legacy)
+    monkeypatch.delitem(content.GLOSSARY, term)
+    rows = client.get('/api/me/export').json()['records']['chat']
+    affected = [row['payload']['text'] for row in rows if row['title'] == term]
+    assert len(affected) == 2
+    assert all('撤回' in text and '第一段' not in text and '第二段' not in text for text in affected)

@@ -204,17 +204,77 @@ def save(user_id,kind,title,payload,client_key=None):
         rid=r['id']
     return get(user_id,rid,kind)
 
-def get(user_id,rid,kind=None):
+def _stored_record(user_id,rid,kind=None):
     with db() as c:r=c.execute('SELECT * FROM records WHERE user_id=? AND id=?',(user_id,rid)).fetchone()
     if not r or (kind and r['kind']!=kind):raise HTTPException(404,'记录不存在或不可访问')
     d=dict(r);d['payload']=json.loads(d['payload']);d.pop('user_id',None);return d
+
+
+_WITHDRAWN = '教学内容已撤回或更新，原文暂不可用。'
+_RULE_DEFAULT = '方法之间的差异来自已设定的排序、选中对象、调仓、现金和退出规则。仅凭这条曲线，不能确定市场涨跌的真实原因。请展开结果页的指标效果和交易记录。'
+_RULE_SYNTHETIC = '当前为合成教学数据，不是真实行情或基金收益。'
+_RULE_REAL = '真实数据由用户声明提供，来源和授权尚需人工核验；实验不是基金真实业绩。'
+_RULE_PROMPT = '思考一下：如果最终赚钱，但中途跌幅超过你的承受范围，你会怎样描述这个方法的风险？'
+
+
+def _rule_quotes(question=None):
+    """Bind each citation to the exact term and definition used at generation."""
+    return {
+        hashlib.sha256(json.dumps([term, definition]).encode()).hexdigest(): f'{term}：{definition}'
+        for term, definition in learning_catalog.available_glossary().items()
+        if question is None or term in question
+    }
+
+
+def _visible_rule_text(text, refs, quotes, allowed):
+    # Split from the outside so a definition can contain paragraphs or trailing newlines.
+    summary, _, rest = text.partition('\n\n')
+    parts = rest.rsplit('\n\n', 2)
+    if (not summary.startswith('本次实验使用') or len(parts) != 3
+            or parts[1] not in (_RULE_SYNTHETIC, _RULE_REAL) or parts[2] != _RULE_PROMPT):
+        return _WITHDRAWN
+    if refs is None:
+        # Legacy snapshots used one paragraph per definition and had no IDs.
+        lines = [line if line in allowed else _WITHDRAWN for line in parts[0].split('\n\n')]
+    else:
+        lines = [quotes.get(ref, _WITHDRAWN) for ref in refs] or [_RULE_DEFAULT]
+    return '\n\n'.join([summary, *lines, parts[1], parts[2]])
+
+
+def _visible_records(kind, rows):
+    """Filter freshly decoded copies, with one current catalog lookup per batch."""
+    if kind == 'answer':
+        lessons = {item['id']: item for item in learning_catalog.available_lessons()}
+        for row in rows:
+            payload = row['payload']
+            lesson = lessons.get(payload['lesson_id'])
+            if not lesson or row['title'] != lesson['title']:
+                row['title'] = _WITHDRAWN
+            if not lesson or payload['explanation'] != lesson['explanation']:
+                payload['explanation'] = _WITHDRAWN
+    elif kind in ('chat', 'report'):
+        quotes = _rule_quotes()
+        allowed = set(quotes.values()) | {_RULE_DEFAULT}
+        for row in rows:
+            chat = row['payload'] if kind == 'chat' else row['payload'].get('chat')
+            if not chat or chat.get('mode') != 'RULE_BASED':
+                continue
+            refs = chat.pop('_quote_ids', None)
+            chat['text'] = _visible_rule_text(chat['text'], refs, quotes, allowed)
+    return rows
+
+
+def get(user_id,rid,kind=None):
+    row = _stored_record(user_id, rid, kind)
+    return _visible_records(row['kind'], [row])[0]
+
 
 def records(user_id,kind,limit_rows=200):
     query='SELECT id,title,created,payload FROM records WHERE user_id=? AND kind=? ORDER BY created DESC,rowid DESC'
     params=[user_id,kind]
     if limit_rows is not None:query+=' LIMIT ?';params.append(limit_rows)
     with db() as c:rs=c.execute(query,params).fetchall()
-    return [{**dict(r),'payload':json.loads(r['payload'])} for r in rs]
+    return _visible_records(kind, [{**dict(r),'payload':json.loads(r['payload'])} for r in rs])
 
 def dataset(user_id,did):
     if did in SAMPLES:return SAMPLES[did]
@@ -328,22 +388,26 @@ def answer(a:Answer,request:Request):
     if a.answer >= len(l['options']):
         raise HTTPException(422, '选项超出当前课程范围')
     p={'lesson_id':l['id'],'answer':a.answer,'correct':a.answer==l['answer'],'explanation':l['explanation']}
-    save(u['id'],'answer',l['title'],p);return p
+    return save(u['id'],'answer',l['title'],p)['payload']
+
+
+def _rule_message(p,q):
+    terms = _rule_quotes(q)
+    m=p['strategies'][2];b=p['strategies'][0]
+    text=f'本次实验使用{p["start"]}至{p["end"]}的数据。多指标方法的区间收益为{m["total_return"]*100:.2f}%，历史最大回撤为{m["max_drawdown"]*100:.2f}%，费用为{float(m["fees"]):.2f} {p["currency"]}。平均分配的区间收益为{b["total_return"]*100:.2f}%。\n\n'
+    text+='\n\n'.join(terms.values() if terms else [_RULE_DEFAULT])
+    text+='\n\n'+(_RULE_SYNTHETIC if p['data_kind']=='SYNTHETIC' else _RULE_REAL)
+    text+='\n\n'+_RULE_PROMPT
+    return {'text': text, '_quote_ids': list(terms)}
 
 
 def rule_explanation(p,q):
-    terms=[f'{term}：{desc}' for term,desc in learning_catalog.available_glossary().items() if term in q]
-    m=p['strategies'][2];b=p['strategies'][0]
-    text=f'本次实验使用{p["start"]}至{p["end"]}的数据。多指标方法的区间收益为{m["total_return"]*100:.2f}%，历史最大回撤为{m["max_drawdown"]*100:.2f}%，费用为{float(m["fees"]):.2f} {p["currency"]}。平均分配的区间收益为{b["total_return"]*100:.2f}%。\n\n'
-    text+='\n\n'.join(terms or ['方法之间的差异来自已设定的排序、选中对象、调仓、现金和退出规则。仅凭这条曲线，不能确定市场涨跌的真实原因。请展开结果页的指标效果和交易记录。'])
-    text+='\n\n'+('当前为合成教学数据，不是真实行情或基金收益。' if p['data_kind']=='SYNTHETIC' else '真实数据由用户声明提供，来源和授权尚需人工核验；实验不是基金真实业绩。')
-    text+='\n\n思考一下：如果最终赚钱，但中途跌幅超过你的承受范围，你会怎样描述这个方法的风险？'
-    return text
+    return _rule_message(p,q)['text']
 
 @app.post('/api/tutor')
 async def tutor(a:Chat,request:Request):
     u=user(request,True);limit('tutor:'+u['id'],20,3600);rec=get(u['id'],a.experiment_id,'experiment');p=rec['payload']
-    mode='RULE_BASED';text=rule_explanation(p,a.question)
+    mode='RULE_BASED'
     if a.use_ai:
         if not os.environ.get('QLAB_AI_KEY'):raise HTTPException(503,'尚未配置AI。可以使用明确标注的规则讲解，或由管理员配置服务。')
         if not a.allow_external:raise HTTPException(422,'调用外部AI前，需要同意发送问题与本次实验摘要')
@@ -359,9 +423,11 @@ async def tutor(a:Chat,request:Request):
                    'max_tokens':1000,'temperature':.2})
                 resp.raise_for_status();text=resp.json()['choices'][0]['message']['content']
                 if not isinstance(text,str) or not text.strip():raise ValueError('empty')
-                text=text[:12000];mode='LIVE_AI_UNVERIFIED_TEXT'
+                message={'text': text[:12000]};mode='LIVE_AI_UNVERIFIED_TEXT'
         except (httpx.HTTPError,ValueError,KeyError,IndexError):raise HTTPException(502,'AI服务未成功返回。数字结果已保存，请稍后重试或选择规则讲解。')
-    return save(u['id'],'chat',a.question,{'experiment_id':a.experiment_id,'question':a.question,'text':text,'mode':mode,
+    else:
+        message = _rule_message(p, a.question)
+    return save(u['id'],'chat',a.question,{'experiment_id':a.experiment_id,'question':a.question,**message,'mode':mode,
         'sources':[{'name':'本次实验计算记录','id':rec['id']},{'name':p['source'],'url':p.get('source_url')}],
         'notice':'AI文字需要人工核对；程序计算结果为数值依据' if a.use_ai else '这是固定规则和计算结果生成的讲解，不是AI回答'})
 
@@ -372,7 +438,8 @@ def chat_get(rid:str,request:Request):return get(user(request)['id'],rid,'chat')
 def report(a:Report,request:Request):
     u=user(request,True);e=get(u['id'],a.experiment_id,'experiment');chat=None
     if a.chat_id:
-        chat=get(u['id'],a.chat_id,'chat')['payload']
+        # Preserve the original snapshot. save() applies today's visibility to its response.
+        chat=_stored_record(u['id'],a.chat_id,'chat')['payload']
         if chat['experiment_id']!=a.experiment_id:raise HTTPException(422,'讲解不属于这次实验')
     return save(u['id'],'report',a.title,{'experiment':e,'reflection':a.reflection,'chat':chat})
 @app.get('/api/reports')
